@@ -30,7 +30,28 @@ def check_initrd(initrd, gpu):
     require(early == gpu.read_bytes(), "the initrd Apple DRM module is missing or differs")
 
 
-def check(system, stage):
+def check_inputs(gpu):
+    """Verify local builds while Nix still has the derivation and patch inputs."""
+    output = next(p for p in gpu.resolve().parents if p.parent == Path("/nix/store"))
+    drv = capture("nix-store", "--query", "--deriver", output)
+    require(drv.endswith(".drv"), "local kernel derivation unavailable")
+    data = json.loads(capture("nix", "derivation", "show", drv))
+    entry, = data.get("derivations", data).values()
+    attrs = entry.get("structuredAttrs") or json.loads(entry["env"]["__json"])
+    inputs = [Path(p) for p in attrs["patches"]]
+    patches = Path(__file__).resolve().parents[1] / "patches"
+    expected = ("hdmi.patch", "j516c-two-displays.patch", "j516c-hdmi-wake.patch",
+                "hdmi-watchdog-8534.patch", "j516c-hdmi-bounce.patch")
+    names = [p.name.partition("-")[2] for p in inputs]
+    require(tuple(n for n in names if n in expected) == expected,
+            "missing, duplicate or reordered display patch in kernel derivation")
+    for name in expected:
+        require(inputs[names.index(name)].read_bytes() == (patches / name).read_bytes(),
+                f"kernel used a different {name}")
+    print("PASS all five display patches match the checkout in order and content")
+
+
+def check(system, stage, verify_inputs=False):
     tree = system / "dtbs/apple/t6031-j516c.dtb"
     verify(tree)
     for name in ("kernel", "initrd", "bin/switch-to-configuration"):
@@ -48,6 +69,8 @@ def check(system, stage):
             "Apple DRM lacks the J516c HDMI s2idle release")
     check_initrd(system / "initrd", gpu)
     print("PASS kernel, initrd, APFS, Apple DRM, USB-C priority and HDMI wake code")
+    if verify_inputs:
+        check_inputs(gpu)
     if stage is None:
         closure = capture("nix-store", "--query", "--requisites", system)
         stage, = (Path(s) for s in closure.splitlines() if s.endswith("-aurora-stage2"))
@@ -76,8 +99,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", type=Path, help="NixOS result symlink or store path")
     parser.add_argument("--stage", type=Path, help="Stage 2 store path, otherwise query the closure")
+    parser.add_argument("--verify-inputs", action="store_true",
+                        help="also check the local kernel derivation against this patch series")
     args = parser.parse_args()
     try:
-        check(args.system.resolve(strict=True), args.stage)
-    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+        check(args.system.resolve(strict=True), args.stage, args.verify_inputs)
+    except (ValueError, KeyError, StopIteration, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"FAIL {error}")

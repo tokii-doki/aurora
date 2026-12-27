@@ -1,0 +1,161 @@
+diff --git a/drivers/gpu/drm/apple/dcp-internal.h b/drivers/gpu/drm/apple/dcp-internal.h
+--- a/drivers/gpu/drm/apple/dcp-internal.h
++++ b/drivers/gpu/drm/apple/dcp-internal.h
+@@ -2463,6 +2463,9 @@ void dcp_platform_shutdown(struct platform_device *pdev);
+ void dcp_disable_typec_work(struct apple_dcp *dcp, bool release_cable);
+ void dcp_enable_typec_work(struct apple_dcp *dcp);
+ void dcp_swap_watchdog(struct work_struct *work);
++#if IS_ENABLED(CONFIG_KUNIT)
++int dcp_fixed_hdmi_hpd_level(struct apple_dcp *dcp);
++#endif
+ void disconnected_hpd_event(struct apple_connector *con);
+ void iomfb_scanout_put_h17p(struct apple_dcp *dcp, struct iomfb_scanout_h17p *scanout);
+ bool dcp_hdmi_pq_from_sdr(struct apple_dcp *dcp, bool mode_lost);
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -7580,7 +7580,7 @@ static const struct dcp_fabric_resume_ops dcp_resume_ops = {
+ 	.sample = dcp_resume_sample,
+ };
+ 
+-static int dcp_fixed_hdmi_hpd_level(struct apple_dcp *dcp)
++VISIBLE_IF_KUNIT int dcp_fixed_hdmi_hpd_level(struct apple_dcp *dcp)
+ {
+ 	KUNIT_STATIC_STUB_REDIRECT(dcp_fixed_hdmi_hpd_level, dcp);
+ 	return gpiod_get_value_cansleep(dcp->hdmi_hpd);
+@@ -8248,12 +8248,16 @@ static bool dcp_crtc_poweroff(struct platform_device *pdev)
+ 	 * below, where its own connection is left alone): a present in flight
+ 	 * for that display may never complete, and the power-off waits behind
+ 	 * it on the queue's firmware. Its watchdog retires it
+-	 * (iomfb_present_lost()). Any other power-off stops the watchdog, as
+-	 * the display that is still there completes its present.
++	 * (iomfb_present_lost()). The same goes for the fixed HDMI output,
++	 * where no unplug is counted but HPD is low. Any other power-off stops
++	 * the watchdog, as the display that is still there completes its
++	 * present.
+ 	 */
+ 	if (dcp_is_typec_output(dcp)) {
+ 		scoped_guard(mutex, &dcp->hpd_mutex)
+ 			display_gone = dcp->typec_unplugs != dcp->crtc_unplugs;
++	} else if (dcp->hdmi_hpd && !READ_ONCE(dcp->active_typec_route)) {
++		display_gone = !dcp_fixed_hdmi_hpd_level(dcp);
+ 	}
+ 	if (display_gone)
+ 		iomfb_present_lost(dcp, true);
+diff --git a/drivers/gpu/drm/apple/dcp_dropped_swap_test.c b/drivers/gpu/drm/apple/dcp_dropped_swap_test.c
+--- a/drivers/gpu/drm/apple/dcp_dropped_swap_test.c
++++ b/drivers/gpu/drm/apple/dcp_dropped_swap_test.c
+@@ -2,6 +2,7 @@
+ /* Copyright 2026 Ryan Murray */
+ 
+ #include <kunit/platform_device.h>
++#include <kunit/static_stub.h>
+ #include <kunit/test.h>
+ #include <linux/delay.h>
+ #include <linux/jiffies.h>
+@@ -923,6 +924,40 @@ static void dropped_present_fixed_hdmi_test(struct kunit *test)
+ 	KUNIT_EXPECT_FALSE(test, READ_ONCE(dcp->mode_state.valid));
+ }
+ 
++static int unplugged_hdmi_hpd_stub(struct apple_dcp *dcp)
++{
++	return 0;
++}
++
++/*
++ * The HDMI cable is pulled with a present in flight: the firmware swallows the
++ * present, and the desktop turns the CRTC off.  No Type-C unplug counts this
++ * one, but the power-off must leave the present to the watchdog all the same.
++ */
++static void unplugged_poweroff_fixed_hdmi_test(struct kunit *test)
++{
++	struct dropped_test *t = unplug_test_init(test);
++	struct apple_dcp *dcp = &t->dcp;
++
++	dcp->fixed_connector_type = DRM_MODE_CONNECTOR_HDMIA;
++	/* Only the stub looks at it. */
++	dcp->hdmi_hpd = (struct gpio_desc *)1;
++	kunit_activate_static_stub(test, dcp_fixed_hdmi_hpd_level,
++				   unplugged_hdmi_hpd_stub);
++	KUNIT_ASSERT_FALSE(test, dcp_is_typec_output(dcp));
++
++	dropped_test_present(test, t, 0, &t->fb[1]);
++	t->unplugged = true;
++	dcp_poweroff(t->pdev);
++
++	KUNIT_EXPECT_EQ(test, iomfb_queue_settle(dcp, msecs_to_jiffies(2000)), 0);
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(dcp->crashed));
++	KUNIT_EXPECT_TRUE(test, t->present[0].released);
++	KUNIT_EXPECT_TRUE(test, dcp_present_was_retired_h17p(&dcp->present_state_h17p,
++							     t->present[0].swap_id));
++	flush_delayed_work(&dcp->swap_watchdog_wq);
++}
++
+ /* A built-in panel keeps its swaps unwatched, as before. */
+ static void panel_swap_unwatched_test(struct kunit *test)
+ {
+@@ -1585,6 +1620,7 @@ static struct kunit_case dropped_swap_cases[] = {
+ 	KUNIT_CASE(unplug_reported_late_test),
+ 	KUNIT_CASE(unqueued_unplugged_session_test),
+ 	KUNIT_CASE(dropped_present_fixed_hdmi_test),
++	KUNIT_CASE(unplugged_poweroff_fixed_hdmi_test),
+ 	KUNIT_CASE(panel_swap_unwatched_test),
+ 	KUNIT_CASE(h17p_external_primary_test),
+ 	KUNIT_CASE(dropped_present_buffers_test),
+diff --git a/tools/asahi/dock-display-replug-tests.py b/tools/asahi/dock-display-replug-tests.py
+--- a/tools/asahi/dock-display-replug-tests.py
++++ b/tools/asahi/dock-display-replug-tests.py
+@@ -61,7 +61,8 @@
+     ('iomfb', 'iomfb_present_lost'), ('iomfb', 'iomfb_retire_present_locked_h17p'),
+     ('iomfb', 'iomfb_retire_dropped_present_h17p'),
+     ('dcp', 'dcp_swap_watchdog'), ('dcp', 'dcp_typec_keep_dptx_on_dpms'),
+-    ('dcp', 'dcp_crtc_poweroff'), ('dcp', 'dcp_poweroff'),
++    ('dcp', 'dcp_fixed_hdmi_hpd_level'), ('dcp', 'dcp_crtc_poweroff'),
++    ('dcp', 'dcp_poweroff'),
+ ]
+ 
+ # name -> (source, old, new)
+@@ -133,6 +134,7 @@ def define(text, name):
+ typedef uint32_t u32;
+ #define READ_ONCE(x) (x)
+ #define WRITE_ONCE(x, v) ((x) = (v))
++#define KUNIT_STATIC_STUB_REDIRECT(...) do { } while (0)
+ #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))
+ static unsigned int infos, warns;
+ #define dev_info(dev, ...) ((void)(dev), infos++)
+diff --git a/tools/testing/selftests/drivers/gpu/apple-dcp/lifecycle.py b/tools/testing/selftests/drivers/gpu/apple-dcp/lifecycle.py
+--- a/tools/testing/selftests/drivers/gpu/apple-dcp/lifecycle.py
++++ b/tools/testing/selftests/drivers/gpu/apple-dcp/lifecycle.py
+@@ -1171,6 +1171,8 @@ def poweroff_replug(root):
+  idle_kicks++;
+ }
+ static int gpiod_get_value_cansleep(void *gpio) { return *(int *)gpio; }
++static int dcp_fixed_hdmi_hpd_level(struct apple_dcp *d)
++{ return gpiod_get_value_cansleep(d->hdmi_hpd); }
+ static void disconnected_hpd_event(struct apple_connector *connector) { (void)connector; }
+ /* The CRTC turned off, under hpd_mutex, for a display still attached. */
+ static void dcp_typec_crtc_turned_off(struct apple_dcp *d)
+@@ -1245,16 +1247,22 @@ def poweroff_replug(root):
+  dcp_poweroff(&pdev);
+  assert(dpms_offs == 1 && poweroffs == 1);
+  /* An HDMI unplug can precede CRTC shutdown. Rearm idle only after
+-  * releasing DPTX, with a confirmed low HPD and runtime idle enabled. */
++  * releasing DPTX, with a confirmed low HPD and runtime idle enabled.
++  * When a present is in flight, keep the swap watchdog only when HPD is
++  * confirmed low (0); high (1) and read errors (-1) still cancel it. */
+  for (int enabled = 0; enabled <= 1; enabled++) {
+   for (int hpd = -1; hpd <= 1; hpd++) {
+    init(0, 0);
+    dcp.typec_output = false;
+    dcp.hdmi_hpd = &hpd;
+    dcp.t6041_ext_idle = enabled;
++   dcp.swap_watchdog_wq.pending = true;
++   present_in_flight = true;
+    dcp_poweroff(&pdev);
+    assert(poweroffs == 1 && disconnects == (hpd == 0));
+    assert(idle_kicks == (enabled && hpd == 0));
++   assert(watchdog_keeps == (hpd == 0));
++   assert(dcp.swap_watchdog_wq.pending == (hpd == 0));
+   }
+  }
+  puts("stale CRTC power-off ownership passed");
