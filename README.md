@@ -1,6 +1,8 @@
 # Aurora display patches for J516c
 
-**Experimental.** The [dual-display build](https://github.com/tokii-doki/aurora/tree/62261da7a229ef1a5af5fdc45ae2d025a2da60e8) drove the internal panel, a 4K60 USB-C monitor and a 1440p60 HDMI monitor simultaneously on a 16-inch M3 Max MacBook Pro, board J516c. The [first wake fix](https://github.com/tokii-doki/aurora/tree/dbc06865fadb62b99c8eecf70b306c5a866729ed) restored HDMI mode setting but a brief disconnect after wake could still leave the screen black. The frame-timeout fix needs a physical retest. An [HDMI-only baseline](https://github.com/tokii-doki/aurora/tree/04e28c5614edd3e50deed467f11222f4f5f4d606) is also available.
+**Experimental.** On a 16-inch M3 Max MacBook Pro (J516c), the [frame-timeout build](https://github.com/tokii-doki/aurora/tree/4d8c865b0b3f35540481a7af5579316af6dbf81b) restored the 1440p60 HDMI display after each of two consecutive suspend-to-idle cycles. The internal panel and 4K60 USB-C monitor were also active after the second wake.
+
+Earlier builds include the [HDMI-only baseline](https://github.com/tokii-doki/aurora/tree/04e28c5614edd3e50deed467f11222f4f5f4d606), [dual-display support](https://github.com/tokii-doki/aurora/tree/62261da7a229ef1a5af5fdc45ae2d025a2da60e8) and the [first wake fix](https://github.com/tokii-doki/aurora/tree/dbc06865fadb62b99c8eecf70b306c5a866729ed).
 
 This series targets [Aurora testing at 13a5b03](https://github.com/aurora-silicon/nixos-aurora/tree/13a5b03e770e3bd51beb3c3919c21cd64a90f99b) with firmware 27.2 (26B123). Newer releases may already contain parts of the series.
 
@@ -24,6 +26,10 @@ The ext272 driver normally leaves the processor running through light sleep. A s
 With the first wake fix, the firmware accepted 2560×1440 after two successive light sleeps. About two seconds after the second wake the HDMI hotplug signal fell for 198 ms. The firmware dropped an accepted frame as the output powered off. The display came back, but its power request waited behind that frame. After ten seconds the driver marked the processor crashed.
 
 The Aurora 7.4 backport keeps the frame watchdog running if HDMI is low when the desktop disables the output. On this J516c the signal can return before the desktop acts. The additional patch checks the drop already recorded by the interrupt handler until the driver successfully reconnects. That lets the watchdog retire the missing frame, advance the queue and retrain the link. USB-C routes retain their own handling.
+
+### Hardware retest
+
+The kernel log confirmed two `s2idle` cycles. Each time, the driver released the HDMI link and the firmware accepted 2560×1440 again on resume. Neither cycle logged a dropped frame or an IOMFB timeout. The earlier 198 ms hotplug drop did not recur, so recovery from that specific event remains covered by the replay tests.
 
 ## Patch order
 
