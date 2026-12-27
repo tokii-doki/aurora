@@ -31,6 +31,21 @@ nix build --no-write-lock-file .#nixosConfigurations.aurora.config.system.build.
 
 The module overrides the kernel package selection. Inspect any existing kernel overrides first. Build the whole system so the kernel and Stage 2 device tree match. Keep the hardware configuration and firmware private.
 
+## Host regression checks
+
+The test-only [host-fixtures.patch](tests/host-fixtures.patch) updates two mock structures for the new handover fields. It is separate so the system module uses the exact build inputs. In a clean checkout of the pinned Linux source with both Linux patches applied, set `series` to the absolute path of this repository and run the following.
+
+```sh
+git apply "$series/tests/host-fixtures.patch"
+python3 tools/testing/selftests/drivers/gpu/apple-dcp/run.py
+python3 tools/asahi/dcp-tunnel-prepare-tests.py
+python3 tools/asahi/dcp-crtc-release-tests.py
+python3 tools/asahi/dual-stream-pairing-tests.py
+python3 tools/asahi/t8132-v27-connect-tests.py
+```
+
+The test programs use synthetic hardware and need Python, Clang with sanitizers, LLVM, Make, Flex and Bison. The first run of the full suite with these fixture changes passed 125/125 tests. These results do not verify physical link training or suspend and resume.
+
 ## Licensing
 
 The Linux and APFS patches retain the licenses and attribution of the files they modify. See [GPL v2](LICENSES/GPL-2.0.txt) and [MIT](LICENSES/MIT.txt). The Nix module is available under MIT.
