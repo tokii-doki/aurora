@@ -46,6 +46,28 @@ python3 tools/asahi/t8132-v27-connect-tests.py
 
 The test programs use synthetic hardware and need Python, Clang with sanitizers, LLVM, Make, Flex and Bison. The first run of the full suite with these fixture changes passed 125/125 tests. These results do not verify physical link training or suspend and resume.
 
+## Checks for this series
+
+In the patch repository, use the following checks with the patched Linux tree and a NixOS result. The first compiles the driver's own allocation and handover functions against simulated hardware. The second verifies both external controllers, their firmware gates in the built tree, the Apple DRM and APFS modules and the exact device tree embedded in Stage 2. It needs `dtc`, `fdtget`, `fdtput`, `modinfo` and `nix-store`.
+
+```sh
+python3 tests/priority.py /path/to/patched/linux
+python3 tests/check_build.py /path/to/result
+```
+
+The test system built successfully. The offline checks accepted its matching Stage 2 image and rejected an image with the HDMI-only tree. After boot, check the live tree and inspect the actual outputs with the laptop open, a USB-C display connected and a second display on the built-in HDMI port.
+
+```sh
+python3 tests/check_tree.py
+kscreen-doctor -o
+```
+
+Expect a connected, enabled eDP panel, DisplayPort output and HDMI output. Verify the picture on each monitor, disconnect and reconnect each external screen, and check that an empty dock leaves HDMI alone. A successful Stage 2 commit alone does not establish that the monitors work.
+
+## Maintaining the patch series
+
+Store the exact patches used for each trial, keep their order and upstream revisions documented, and push each change to `git@github.com:tokii-doki/aurora.git`. Verify the remote commit before the next test. Keep generated binaries, firmware, host settings and logs local.
+
 ## Licensing
 
 The Linux and APFS patches retain the licenses and attribution of the files they modify. See [GPL v2](LICENSES/GPL-2.0.txt) and [MIT](LICENSES/MIT.txt). The Nix module is available under MIT.
