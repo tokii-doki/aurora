@@ -17,7 +17,8 @@
     _kernelPatches = [
       { name = "j516c-hdmi-6277"; patch = ./patches/hdmi.patch; }
       { name = "j516c-two-displays"; patch = ./patches/j516c-two-displays.patch; }
+      { name = "j516c-hdmi-wake"; patch = ./patches/j516c-hdmi-wake.patch; }
     ];
   });
-  system.nixos.tags = [ "j516c-dual" ];
+  system.nixos.tags = [ "j516c-wake" ];
 }

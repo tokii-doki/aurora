@@ -1,0 +1,111 @@
+diff --git a/drivers/gpu/drm/apple/dcp-t6030-ext272.inc b/drivers/gpu/drm/apple/dcp-t6030-ext272.inc
+index 424f90d..8aa082e 100644
+--- a/drivers/gpu/drm/apple/dcp-t6030-ext272.inc
++++ b/drivers/gpu/drm/apple/dcp-t6030-ext272.inc
+@@ -640,6 +640,70 @@ static void dcp_ext272_stop_cold(struct apple_dcp *dcp)
+ 	x->cold = true;
+ }
+ 
++/*
++ * The J516c fixed HDMI link goes through ATC3. Its DCP keeps running in
++ * s2idle but can lose the display without an HPD edge. A port still marked
++ * connected then skips the new DPTX request and the first modeset fails.
++ * Use the firmware-27 fixed-output release and level-based replug. Leave
++ * the other DCP and any pipeline borrowed by a USB-C display alone.
++ */
++static void dcp_ext272_hdmi_restore(struct apple_dcp *dcp)
++{
++	bool unavailable = !dcp->ext272->running || IS_ERR_OR_NULL(dcp->rtk) ||
++			   READ_ONCE(dcp->crashed) || READ_ONCE(dcp->active_typec_route) ||
++			   READ_ONCE(dcp->hdmi_yielded) || READ_ONCE(dcp->dptxport[0].connected);
++
++	/* Admit connects before the replug, then replay any masked HPD edge. */
++	dcp_enable_typec_work(dcp);
++	dcp_v27_hdmi_replug(dcp, unavailable);
++	dcp_s2r_hdmi_irq_enable(dcp);
++	if (!unavailable)
++		dcp_fabric_hdmi_converter_idle(dcp);
++}
++
++static int dcp_ext272_hdmi_s2idle(struct apple_dcp *dcp)
++{
++	s64 ms[2];
++	int ret;
++
++	/*
++	 * prefer_typec identifies the J516c 27.2 HDMI pipeline, even with
++	 * the optional handover disabled by the user.
++	 */
++	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE || !dcp->prefer_typec ||
++	    dcp->external || !dcp->fixed_phy || !dcp->hdmi_hpd || !dcp->hdmi_hpd_irq ||
++	    dcp->s2r_hdmi_irq_disabled || !READ_ONCE(dcp->typec_work_enabled) ||
++	    READ_ONCE(dcp->crashed) || READ_ONCE(dcp->active_typec_route) ||
++	    READ_ONCE(dcp->hdmi_yielded) || READ_ONCE(dcp->hdmi_yield_pending) ||
++	    !READ_ONCE(dcp->dptxport[0].connected))
++		return 0;
++
++	dcp_disable_typec_work(dcp, false);
++	dcp_s2r_hdmi_irq_disable(dcp);
++	dcp_hdmi_off_hold_end(dcp);
++	WRITE_ONCE(dcp->v27_hpd_low_ms, DCP_V27_EXT_WITHDRAW_MS);
++	ret = dcp_fabric_hdmi_sleep_release(dcp, ms);
++	WRITE_ONCE(dcp->v27_hpd_low_ms, 0);
++	/*
++	 * The firmware can refuse HPD low but still release the display.
++	 * Even on that unwind DRM must skip the old timings until hotplug.
++	 */
++	if (READ_ONCE(dcp->sleep_v27_hdmi) && !READ_ONCE(dcp->dptxport[0].connected)) {
++		WRITE_ONCE(dcp->sleep_v27_torn, true);
++		WRITE_ONCE(dcp->ext272_pipe_off, true);
++	}
++	if (ret <= 0) {
++		/* No resume callback follows a failed suspend. */
++		if (ret)
++			dev_warn(dcp->dev, "HDMI: s2idle release failed: %d\n", ret);
++		dcp_ext272_hdmi_restore(dcp);
++		return ret;
++	}
++
++	dev_info(dcp->dev, "HDMI: released fixed link for s2idle in %lld ms\n", ms[0]);
++	return 0;
++}
++
+ static int dcp_ext272_suspend(struct apple_dcp *dcp)
+ {
+ 	struct dcp_ext272 *x = dcp->ext272;
+@@ -660,6 +724,9 @@ static int dcp_ext272_suspend(struct apple_dcp *dcp)
+ 	}
+ 	control = dcp->coproc_reg + APPLE_DCP_COPROC_CPU_CONTROL;
+ 	if (!pm_suspend_via_firmware() || !READ_ONCE(ext272_stop)) {
++		ret = dcp_ext272_hdmi_s2idle(dcp);
++		if (ret)
++			return ret;
+ 		dcp_ext272_gates_log(dcp, "at suspend, firmware left running");
+ 		device_set_wakeup_path(dcp->dev);
+ 		return 0;
+@@ -846,6 +913,11 @@ static int dcp_ext272_resume(struct apple_dcp *dcp)
+ 	const char *step;
+ 	int ret = 0;
+ 
++	/* The link, not the processor, stopped for suspend-to-idle. */
++	if (!x->stopped && READ_ONCE(dcp->sleep_v27_hdmi)) {
++		dcp_ext272_hdmi_restore(dcp);
++		return 0;
++	}
+ 	if (!x->running || !x->stopped || IS_ERR_OR_NULL(dcp->rtk) || !dcp->coproc_reg)
+ 		return 0;
+ 	/*
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index d4d6673..e11c0a3 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -13066,6 +13066,9 @@ static void dcp_platform_complete(struct device *dev)
+ 		return;
+ 	if (dcp && dcp->ext272) {
+ 		dcp_ext272_dark_finish(dcp);
++		/* The saved CRTC is spent. Admit modes for the returning HDMI sink. */
++		if (dcp->prefer_typec && !pm_dark_wake())
++			WRITE_ONCE(dcp->sleep_v27_torn, false);
+ 		return;
+ 	}
+ 	if (dcp)

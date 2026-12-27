@@ -1,6 +1,6 @@
 # Aurora display patches for J516c
 
-**Experimental.** The goal is the internal panel plus two independent external displays on the 16-inch M3 Max MacBook Pro, board J516c. The new path needs a real boot with both monitors connected for hardware verification. The [HDMI-only baseline](https://github.com/tokii-doki/aurora/tree/04e28c5614edd3e50deed467f11222f4f5f4d606) is the fallback.
+**Experimental.** The [dual-display build](https://github.com/tokii-doki/aurora/tree/62261da7a229ef1a5af5fdc45ae2d025a2da60e8) drove the internal panel, a 4K60 USB-C monitor and a 1440p60 HDMI monitor simultaneously on a 16-inch M3 Max MacBook Pro, board J516c. After suspend-to-idle the HDMI picture went black. The new wake patch needs a physical sleep and wake test. An [HDMI-only baseline](https://github.com/tokii-doki/aurora/tree/04e28c5614edd3e50deed467f11222f4f5f4d606) is also available.
 
 This series targets [Aurora testing at 13a5b03](https://github.com/aurora-silicon/nixos-aurora/tree/13a5b03e770e3bd51beb3c3919c21cd64a90f99b) with firmware 27.2 (26B123). Newer releases may already contain parts of the series.
 
@@ -13,12 +13,19 @@ This series targets [Aurora testing at 13a5b03](https://github.com/aurora-silico
 
 The priority here controls allocation of display hardware. Desktop primary-screen and window-placement preferences are configured separately.
 
+## Fixed HDMI after suspend-to-idle
+
+The failing boot recorded link faults on the fixed HDMI output during `s2idle`. The firmware reported an unplug while the hotplug pin stayed high. Mode setting returned `80000104` with the display pipe off. Reconnecting the cable after a firmware transaction timed out did not recover the picture.
+
+The ext272 driver normally leaves the processor running through light sleep. A stale connected flag can then suppress a fresh link request. On the J516c fixed output, the patch asks firmware to release the link before sleep, then sets up the output and checks the hotplug level on resume. It prevents DRM from replaying the old mode during resume. The compositor can set a mode when the display returns. The change skips active USB-C routes, handovers, idle outputs and deep sleep. A refused release can abort sleep, in which case the driver restores hotplug handling immediately.
+
 ## Patch order
 
 | Patch | Source and application order |
 | --- | --- |
 | [hdmi.patch](patches/hdmi.patch) | [Acelogic, Aurora Linux #6277](https://github.com/aurora-silicon/linux/pull/6277), applied to [Linux de3d42b](https://github.com/aurora-silicon/linux/tree/de3d42b76e4f3aaf6b47159955504a79853859b9) |
 | [j516c-two-displays.patch](patches/j516c-two-displays.patch) | Apply second to Linux. Adds independent USB-C routes, validation of firmware and shared switches, a suspend guard and HDMI handover. The hardware references for the second controller come from [jnchman, Aurora Linux #5977](https://github.com/aurora-silicon/linux/pull/5977). This series drives separate monitors and omits the merged-frame implementation. |
+| [j516c-hdmi-wake.patch](patches/j516c-hdmi-wake.patch) | Apply third to Linux. Reuse the firmware 27 HDMI sleep release and reconnect helpers for the J516c ext272 light-sleep path. |
 | [apfs-7.4.patch](patches/apfs-7.4.patch) | [RyanTheTide, Aurora APFS #214](https://github.com/aurora-silicon/apfs/pull/214), applied separately to [APFS ceffd9e](https://github.com/aurora-silicon/apfs/tree/ceffd9e0f3ac4c07498fd773531749d392705839) to build the module on Linux 7.4 |
 
 ## Building a trial
@@ -31,9 +38,11 @@ nix build --no-write-lock-file .#nixosConfigurations.aurora.config.system.build.
 
 The module overrides the kernel package selection. Inspect any existing kernel overrides first. Build the whole system so the kernel and Stage 2 device tree match. Keep the hardware configuration and firmware private.
 
+To keep the patch series across normal rebuilds, copy `module.nix` and `patches/` into `/etc/nixos/j516c/` and include `imports = [ ./j516c/module.nix ];` in the attribute set in `owner.nix`. Use a single import. This pins a local copy. Recheck patch applicability when updating Aurora and keep a bootable generation for rollback.
+
 ## Host regression checks
 
-The test-only [host-fixtures.patch](tests/host-fixtures.patch) updates two mock structures for the new handover fields. It is separate so the system module uses the exact build inputs. In a clean checkout of the pinned Linux source with both Linux patches applied, set `series` to the absolute path of this repository and run the following.
+The test-only [host-fixtures.patch](tests/host-fixtures.patch) updates two mock structures for the new handover fields. It is separate so the system module uses the exact build inputs. In a clean checkout of the pinned Linux source with all three Linux patches applied, set `series` to the absolute path of this repository and run the following.
 
 ```sh
 git apply "$series/tests/host-fixtures.patch"
@@ -42,16 +51,20 @@ python3 tools/asahi/dcp-tunnel-prepare-tests.py
 python3 tools/asahi/dcp-crtc-release-tests.py
 python3 tools/asahi/dual-stream-pairing-tests.py
 python3 tools/asahi/t8132-v27-connect-tests.py
+python3 tools/asahi/dcp-hdmi-sleep-release-tests.py
+python3 tools/asahi/dcp-hdmi-sleep-unplug-tests.py
+python3 tools/asahi/dcp-hdmi-standby-hold-tests.py
 ```
 
 The test programs use synthetic hardware and need Python, Clang with sanitizers, LLVM, Make, Flex and Bison. The first run of the full suite with these fixture changes passed 125/125 tests. These results do not verify physical link training or suspend and resume.
 
 ## Checks for this series
 
-In the patch repository, use the following checks with the patched Linux tree and a NixOS result. The first compiles the driver's own allocation and handover functions against simulated hardware. The second verifies both external controllers, their firmware gates in the built tree, the Apple DRM and APFS modules and the exact device tree embedded in Stage 2. It needs `dtc`, `fdtget`, `fdtput`, `modinfo` and `nix-store`.
+In the patch repository, the first two checks compile the driver's allocation, handover and s2idle routines against simulated hardware. The HDMI test covers repeated wake, cable removal, GPIO errors, concurrent handover, a refused suspend, a stuck link and the deep-sleep bypass. The build check verifies both external controllers, their firmware gates in the built tree, the Apple DRM and APFS modules and the exact device tree embedded in Stage 2. It needs `dtc`, `fdtget`, `fdtput`, `modinfo` and `nix-store`.
 
 ```sh
 python3 tests/priority.py /path/to/patched/linux
+python3 tests/hdmi_wake.py /path/to/patched/linux
 python3 tests/check_build.py /path/to/result
 ```
 
@@ -63,6 +76,14 @@ kscreen-doctor -o
 ```
 
 Expect a connected, enabled eDP panel, DisplayPort output and HDMI output. Verify the picture on each monitor, disconnect and reconnect each external screen, and check that an empty dock leaves HDMI alone. A successful Stage 2 commit alone does not establish that the monitors work.
+
+After a user-initiated light sleep, check the screens again. Use the kernel log to distinguish light sleep from deep sleep and a monitor-only power change.
+
+```sh
+journalctl -k -b -g 'PM: suspend (entry|exit)|HDMI: (released fixed link|setting up|s2idle)|dcp_fixed_hdmi_reconnect|pipe not enabled|IOMFB transaction timed out'
+```
+
+For an attached HDMI display expect `suspend entry (s2idle)`, `released fixed link for s2idle`, output setup and `DP2HDMI HPD connected:1`. Verify a real picture after two cycles. If the cable is removed during sleep, the USB-C monitor should stay usable and connecting HDMI later should work.
 
 ## Maintaining the patch series
 

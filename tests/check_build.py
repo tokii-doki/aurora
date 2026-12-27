@@ -30,7 +30,9 @@ def check(system, stage):
                 f"wrong module version for {driver.name}")
     require("j516c_typec_first:" in capture("modinfo", "-F", "parm", gpu),
             "missing HDMI handover option")
-    print("PASS kernel, initrd, APFS and Apple DRM modules")
+    require(b"HDMI: released fixed link for s2idle" in gpu.read_bytes(),
+            "Apple DRM lacks the J516c HDMI s2idle release")
+    print("PASS kernel, initrd, APFS, Apple DRM, USB-C priority and HDMI wake code")
     if stage is None:
         closure = capture("nix-store", "--query", "--requisites", system)
         stage, = (Path(s) for s in closure.splitlines() if s.endswith("-aurora-stage2"))
