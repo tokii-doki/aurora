@@ -1,0 +1,191 @@
+diff --git a/arch/arm64/boot/dts/apple/t6031-j516c.dts b/arch/arm64/boot/dts/apple/t6031-j516c.dts
+--- a/arch/arm64/boot/dts/apple/t6031-j516c.dts
++++ b/arch/arm64/boot/dts/apple/t6031-j516c.dts
+@@ -21,6 +21,7 @@
+ 	model = "Apple MacBook Pro (16-inch, M3 Max, 16 CPU cores, Nov 2023)";
+ 
+ 	aliases {
++		atcphy3 = &atcphy3;
+ 		sep = &sep;
+ 	};
+ };
+@@ -182,11 +183,61 @@
+ 	};
+ };
+ 
++/* The fourth ATC is a DP-only connection to the on-board HDMI converter. */
++&atcphy3 {
++	status = "okay";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@2 {
++			reg = <2>;
++
++			atcphy3_dp: endpoint {
++				remote-endpoint = <&dcpext0_dpout>;
++			};
++		};
++	};
++};
+ &dcpext0 {
+ 	/* J516c on 27.2, DCPEXT0's own A534, A550, and ext272 sleep power. */
+ 	apple,ext-idle-power = <&dispext_power 0xab4 0xad8>;
+ 	apple,sleep-power-args = /bits/ 8 <0x01 0x00 0x00 0x01 0x01 0xaa 0xaa 0xaa>;
+ 	apple,sleep-a500-args = /bits/ 8 <0x00 0x01 0xaa 0xaa 0x00 0x00 0xaa 0xaa>;
++
++	apple,connector-type = "HDMI-A";
++	hdmi-hpd-gpios = <&pinctrl_aop 42 GPIO_ACTIVE_HIGH>;
++	hdmi-pwren-gpios = <&smc_gpio 15 GPIO_ACTIVE_HIGH>;
++	dp2hdmi-pwren-gpios = <&smc_gpio 26 GPIO_ACTIVE_HIGH>;
++
++	phys = <&atcphy3 PHY_TYPE_DP>, <&atcphy0 PHY_TYPE_DP>,
++	       <&atcphy1 PHY_TYPE_DP>, <&atcphy2 PHY_TYPE_DP>;
++	phy-names = "dp-phy", "typec0", "typec1", "typec2";
++	mux-controls = <&atcphy3_xbar 0>, <&atcphy0_xbar 0>,
++		       <&atcphy1_xbar 0>, <&atcphy2_xbar 0>,
++		       <&atcphy0_xbar 1>, <&atcphy0_xbar 2>,
++		       <&atcphy1_xbar 1>, <&atcphy1_xbar 2>,
++		       <&atcphy2_xbar 1>, <&atcphy2_xbar 2>;
++	mux-control-names = "dp-xbar", "typec0", "typec1", "typec2",
++			    "typec0-dpin0", "typec0-dpin1",
++			    "typec1-dpin0", "typec1-dpin1",
++			    "typec2-dpin0", "typec2-dpin1";
++	mux-index = <0>;
++	apple,dptx-phy = <3>;
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@1 {
++			reg = <1>;
++
++			dcpext0_dpout: endpoint {
++				remote-endpoint = <&atcphy3_dp>;
++			};
++		};
++	};
+ };
+ 
+ &ane0_dart0 {
+@@ -211,7 +262,9 @@
+ };
+ 
+ &smc_gpio {
+-	apple,output-templates = <0xe 0x00800000>, <19 0x00800000>;
++	/* Keep NFC (0xe), WLAN (19), and add HDMI + DP2HDMI converter power. */
++	apple,output-templates = <0xe 0x00800000>, <0xf 0x00800000>,
++				 <19 0x00800000>, <0x1a 0>;
+ };
+ 
+ &nub_spmi {
+diff --git a/arch/arm64/boot/dts/apple/t6031-peripheral-buses.dtsi b/arch/arm64/boot/dts/apple/t6031-peripheral-buses.dtsi
+--- a/arch/arm64/boot/dts/apple/t6031-peripheral-buses.dtsi
++++ b/arch/arm64/boot/dts/apple/t6031-peripheral-buses.dtsi
+@@ -209,7 +209,8 @@
+ 		#reset-cells = <0>;
+ 		orientation-switch;
+ 		mode-switch;
+-		power-domains = <&ps_atc3_common>;
++		apple,idle-power-off;
++		power-domains = <&ps_atc3_usb>;
+ 		status = "disabled";
+ 	};
+ 
+diff --git a/drivers/soc/apple/display-gate.c b/drivers/soc/apple/display-gate.c
+--- a/drivers/soc/apple/display-gate.c
++++ b/drivers/soc/apple/display-gate.c
+@@ -2150,7 +2150,7 @@ static void __init gate_describe(void)
+ /* The changeset that enabled the dcpext; only the KUnit test reverts it. */
+ static struct of_changeset *gate_t8122_dcpext_cs __initdata;
+ 
+-/* The most display crossbars a dcpext's routes switch (2 on T8122, 3 on T6031). */
++/* The most display crossbars a dcpext's routes switch (2 on T8122, up to 4 on T6031). */
+ #define GATE_T8122_XBARS	4
+ 
+ /*
+@@ -2327,6 +2327,43 @@ static const char *__init gate_t8122_dcp_routes_bad(struct device_node *dcp,
+ 	return NULL;
+ }
+ 
++/*
++ * The J516c HDMI tree lists four direct outputs followed by the two
++ * Thunderbolt DP IN outputs of each Type-C crossbar. Only the direct
++ * outputs own power states. Check each extra selector against its named
++ * provider before allowing the gate to enable the four physical switches.
++ */
++static __always_inline bool gate_t6031_dpin_valid(struct device_node *np,
++						  struct device_node *const *xbar)
++{
++	struct of_phandle_args args;
++	char name[24];
++	int port, pin, index;
++	bool valid;
++
++	for (port = 0; port < 3; port++) {
++		snprintf(name, sizeof(name), "typec%d", port);
++		index = of_property_match_string(np, "mux-control-names", name);
++		if (index != port + 1 || gate_node_in(xbar, index, xbar[index]))
++			return false;
++
++		for (pin = 0; pin < 2; pin++) {
++			snprintf(name, sizeof(name), "typec%d-dpin%d", port, pin);
++			index = of_property_match_string(np, "mux-control-names", name);
++			if (index != 4 + 2 * port + pin ||
++			    of_parse_phandle_with_args(np, "mux-controls", "#mux-control-cells",
++						       index, &args))
++				return false;
++			valid = args.np == xbar[port + 1] && args.args_count == 1 &&
++				args.args[0] == pin + 1;
++			of_node_put(args.np);
++			if (!valid)
++				return false;
++		}
++	}
++	return of_property_match_string(np, "mux-control-names", "dp-xbar") == 0;
++}
++
+ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_node *dcp)
+ {
+ 	struct device_node *dcp_routes = NULL;
+@@ -2340,6 +2377,7 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
+ 	struct of_changeset *cs;
+ 	const char *label;
+ 	bool is_t6031 = gate_soc == &gate_t6031;
++	bool has_dpin;
+ 	const char *ready_prop = is_t6031 ? "apple,t6031-dcpext-firmware-ready"
+ 					  : "apple,t8122-dcpext-firmware-ready";
+ 	int share_dart, ret, i, nxbar = 0;
+@@ -2383,6 +2421,9 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
+ 		goto put;
+ 	}
+ 	ret = of_count_phandle_with_args(np, "mux-controls", "#mux-control-cells");
++	has_dpin = is_t6031 && ret == 10;
++	if (has_dpin)
++		ret = 4;
+ 	if (ret != -ENOENT && (ret < 0 || ret > GATE_T8122_XBARS)) {
+ 		gate_ext_refuse(np, "its display crossbars are not described");
+ 		goto put;
+@@ -2400,7 +2441,7 @@ static void __init gate_t8122_dcpext_one(struct device_node *np, struct device_n
+ 		if (!common[i])
+ 			break;
+ 	}
+-	if (i < ret) {
++	if (i < ret || (has_dpin && !gate_t6031_dpin_valid(np, xbar))) {
+ 		gate_ext_refuse(np,
+ 				"a display crossbar or its ATC power state is not described, or the crossbar is not disabled");
+ 		goto put;
+diff --git a/tools/testing/selftests/drivers/gpu/apple-dcp/boot.py b/tools/testing/selftests/drivers/gpu/apple-dcp/boot.py
+--- a/tools/testing/selftests/drivers/gpu/apple-dcp/boot.py
++++ b/tools/testing/selftests/drivers/gpu/apple-dcp/boot.py
+@@ -1135,6 +1135,7 @@ def t6031_dcpext_v27_admission(root):
+ #define gate_ext_refuse(n,why) (++refusals)
+ #define gate_ext_firmware_ok(n) false
+ #define gate_t8122_dcp_routes_bad(...) NULL
++#define gate_t6031_dpin_valid(np, xbar) true
+ #define gate_t8122_dcpext_piodma_window(...) (-EINVAL)
+ #define gate_display_add_dart(cs,n) 0
+ #define gate_set_u32(cs,n,k,v) 0

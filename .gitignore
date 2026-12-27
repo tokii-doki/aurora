@@ -1,0 +1,14 @@
+# Keep host configuration, generated images, and captures local.
+machine.nix
+owner.nix
+hardware-configuration.nix
+result
+result-*
+build/
+vendorfw/
+*.dtb
+*.bin
+*.efi
+*.log
+*.edid
+__pycache__/
