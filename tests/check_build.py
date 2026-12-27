@@ -16,6 +16,20 @@ def capture(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def check_initrd(initrd, gpu):
+    # The pinned Aurora boot image loads Apple DRM before mounting the root
+    # filesystem. Different builds can have exactly the same module version.
+    with initrd.open("rb") as stream, subprocess.Popen(
+            ["zstd", "-dc"], stdin=stream, stdout=subprocess.PIPE) as unpack:
+        try:
+            early = subprocess.check_output(
+                ["cpio", "--quiet", "-i", "--to-stdout", "*/appledrm.ko"], stdin=unpack.stdout)
+        finally:
+            unpack.stdout.close()
+        require(unpack.wait() == 0, "could not decompress the Aurora initrd")
+    require(early == gpu.read_bytes(), "the initrd Apple DRM module is missing or differs")
+
+
 def check(system, stage):
     tree = system / "dtbs/apple/t6031-j516c.dtb"
     verify(tree)
@@ -32,6 +46,7 @@ def check(system, stage):
             "missing HDMI handover option")
     require(b"HDMI: released fixed link for s2idle" in gpu.read_bytes(),
             "Apple DRM lacks the J516c HDMI s2idle release")
+    check_initrd(system / "initrd", gpu)
     print("PASS kernel, initrd, APFS, Apple DRM, USB-C priority and HDMI wake code")
     if stage is None:
         closure = capture("nix-store", "--query", "--requisites", system)

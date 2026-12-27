@@ -60,7 +60,9 @@ The test programs use synthetic hardware and need Python, Clang with sanitizers,
 
 ## Checks for this series
 
-In the patch repository, the first two checks compile the driver's allocation, handover and s2idle routines against simulated hardware. The HDMI test covers repeated wake, cable removal, GPIO errors, concurrent handover, a refused suspend, a stuck link and the deep-sleep bypass. The build check verifies both external controllers, their firmware gates in the built tree, the Apple DRM and APFS modules and the exact device tree embedded in Stage 2. It needs `dtc`, `fdtget`, `fdtput`, `modinfo` and `nix-store`.
+In the patch repository, the first two checks compile the driver's allocation, handover and s2idle routines against simulated hardware. The HDMI test covers repeated wake, cable removal, GPIO errors, concurrent handover, a refused suspend, a stuck link and the deep-sleep bypass.
+
+The build check verifies both external controllers, their firmware gates in the built tree, the Apple DRM and APFS modules and the exact device tree embedded in Stage 2. It also compares the Apple DRM module in the initial boot image byte for byte with the system module. It needs `dtc`, `fdtget`, `fdtput`, `modinfo`, `zstd`, `cpio` and `nix-store`.
 
 ```sh
 python3 tests/priority.py /path/to/patched/linux
