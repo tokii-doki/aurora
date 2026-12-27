@@ -1,15 +1,27 @@
 # Aurora display patches for J516c
 
-A small NixOS module for the 16-inch MacBook Pro with M3 Max, board J516c. The base system is [Aurora testing at 13a5b03](https://github.com/aurora-silicon/nixos-aurora/tree/13a5b03e770e3bd51beb3c3919c21cd64a90f99b) with firmware 27.2 (26B123). These patches target that specific revision.
+**Experimental.** The goal is the internal panel plus two independent external displays on the 16-inch M3 Max MacBook Pro, board J516c. The new path needs a real boot with both monitors connected for hardware verification. The [HDMI-only baseline](https://github.com/tokii-doki/aurora/tree/04e28c5614edd3e50deed467f11222f4f5f4d606) is the fallback.
 
-## HDMI baseline
+This series targets [Aurora testing at 13a5b03](https://github.com/aurora-silicon/nixos-aurora/tree/13a5b03e770e3bd51beb3c3919c21cd64a90f99b) with firmware 27.2 (26B123). Newer releases may already contain parts of the series.
 
-Direct HDMI worked after booting this combination with the matching Stage 2 device tree. The internal panel ran at 120 Hz and the HDMI display at 2560×1440 at 60 Hz. This version shares one external controller between HDMI and USB-C. A second external monitor waits until the first disconnects.
+## Display routing
+
+- Give the first USB-C or Thunderbolt display the independent `dcpext1` controller. Keep `dcpext0` free for the built-in HDMI port.
+- If an external display needs the last controller, USB-C and Thunderbolt have priority. Only a DP sink asserting hotplug or a requested DP tunnel can trigger the handover. An empty USB-C dock can keep its data connection.
+- Wait for HDMI to release its CRTC. If it stays active or no other display claims the controller, check HDMI again. The kernel option `appledrm.j516c_typec_first=0` turns off this handover.
+- On the wrong firmware, missing bootloader reservation or invalid routing data, the second controller stays disabled. The original controller can still drive one external screen.
+
+The priority here controls allocation of display hardware. Desktop primary-screen and window-placement preferences are configured separately.
+
+## Patch order
 
 | Patch | Source and application order |
 | --- | --- |
 | [hdmi.patch](patches/hdmi.patch) | [Acelogic, Aurora Linux #6277](https://github.com/aurora-silicon/linux/pull/6277), applied to [Linux de3d42b](https://github.com/aurora-silicon/linux/tree/de3d42b76e4f3aaf6b47159955504a79853859b9) |
+| [j516c-two-displays.patch](patches/j516c-two-displays.patch) | Apply second to Linux. Adds independent USB-C routes, validation of firmware and shared switches, a suspend guard and HDMI handover. The hardware references for the second controller come from [jnchman, Aurora Linux #5977](https://github.com/aurora-silicon/linux/pull/5977). This series drives separate monitors and omits the merged-frame implementation. |
 | [apfs-7.4.patch](patches/apfs-7.4.patch) | [RyanTheTide, Aurora APFS #214](https://github.com/aurora-silicon/apfs/pull/214), applied separately to [APFS ceffd9e](https://github.com/aurora-silicon/apfs/tree/ceffd9e0f3ac4c07498fd773531749d392705839) to build the module on Linux 7.4 |
+
+## Building a trial
 
 Keep a working boot generation and Stage 2 image. To reproduce the build, copy this checkout beside the hardware files in a private copy of the pinned system flake, import `./aurora/module.nix` in its NixOS modules list, then run the following command from that flake.
 

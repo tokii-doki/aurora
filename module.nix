@@ -16,7 +16,8 @@
   boot.kernelPackages = lib.mkForce (pkgs.linux-asahi.override {
     _kernelPatches = [
       { name = "j516c-hdmi-6277"; patch = ./patches/hdmi.patch; }
+      { name = "j516c-two-displays"; patch = ./patches/j516c-two-displays.patch; }
     ];
   });
-  system.nixos.tags = [ "hdmi6277" ];
+  system.nixos.tags = [ "j516c-dual" ];
 }
