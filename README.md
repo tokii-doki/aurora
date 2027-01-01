@@ -4,7 +4,7 @@
 
 Earlier builds include the [HDMI-only baseline](https://github.com/tokii-doki/aurora/tree/04e28c5614edd3e50deed467f11222f4f5f4d606), [dual-display support](https://github.com/tokii-doki/aurora/tree/62261da7a229ef1a5af5fdc45ae2d025a2da60e8) and the [first wake fix](https://github.com/tokii-doki/aurora/tree/dbc06865fadb62b99c8eecf70b306c5a866729ed).
 
-This series targets [Aurora testing at 13a5b03](https://github.com/aurora-silicon/nixos-aurora/tree/13a5b03e770e3bd51beb3c3919c21cd64a90f99b) with firmware 27.2 (26B123). Newer releases may already contain parts of the series.
+This series targets [Aurora testing at 2351c40](https://github.com/aurora-silicon/nixos-aurora/tree/2351c40a269850ae2ba4a838223f78d297d26704). Its kernel already includes the [HDMI watchdog backport](https://github.com/aurora-silicon/linux/pull/8534). The hardware results below predate this update.
 
 ## Display routing
 
@@ -35,11 +35,11 @@ The kernel log confirmed two `s2idle` cycles. Each time, the driver released the
 
 | Patch | Source and application order |
 | --- | --- |
-| [hdmi.patch](patches/hdmi.patch) | [Acelogic, Aurora Linux #6277](https://github.com/aurora-silicon/linux/pull/6277), applied to [Linux de3d42b](https://github.com/aurora-silicon/linux/tree/de3d42b76e4f3aaf6b47159955504a79853859b9) |
+| [hdmi.patch](patches/hdmi.patch) | [Acelogic, Aurora Linux #6277](https://github.com/aurora-silicon/linux/pull/6277), applied to [Linux 9a13b0f](https://github.com/aurora-silicon/linux/tree/9a13b0f009c125d7077fddde33f5e1a4610bc32a) |
 | [j516c-two-displays.patch](patches/j516c-two-displays.patch) | Apply second to Linux. Adds independent USB-C routes, validation of firmware and shared switches, a suspend guard and HDMI handover. The hardware references for the second controller come from [jnchman, Aurora Linux #5977](https://github.com/aurora-silicon/linux/pull/5977). This series drives separate monitors and omits the merged-frame implementation. |
 | [j516c-hdmi-wake.patch](patches/j516c-hdmi-wake.patch) | Apply third to Linux. Reuse the firmware 27 HDMI sleep release and reconnect helpers for the J516c ext272 light-sleep path. |
-| [hdmi-watchdog-8534.patch](patches/hdmi-watchdog-8534.patch) | Apply fourth to Linux. [Aurora Linux #8534](https://github.com/aurora-silicon/linux/pull/8534) at [f9340bc](https://github.com/aurora-silicon/linux/commit/f9340bc81a642d24fe2c51a3816ac3cef6f4d6d5), RyanTheTide's 7.4 backport of [#8350](https://github.com/aurora-silicon/linux/pull/8350), including the fix and tests from [DarkSim-source](https://github.com/aurora-silicon/linux/issues/8336). |
-| [j516c-hdmi-bounce.patch](patches/j516c-hdmi-bounce.patch) | Apply fifth to Linux. Keep the watchdog through a short hotplug drop on J516c and test both possible orderings of the rising edge and the desktop's power-off. |
+| [j516c-hdmi-bounce.patch](patches/j516c-hdmi-bounce.patch) | Apply fourth to Linux. Keep the watchdog through a short hotplug drop on J516c and test both possible orderings of the rising edge and the desktop's power-off. |
+| [j516c-hdmi-legacy-hpd.patch](patches/j516c-hdmi-legacy-hpd.patch) | Only on Linux `ec75a78`, apply last to recheck hotplug after power-off. Linux `9a13b0f` already does this. |
 | [apfs-7.4.patch](patches/apfs-7.4.patch) | [RyanTheTide, Aurora APFS #214](https://github.com/aurora-silicon/apfs/pull/214), applied separately to [APFS ceffd9e](https://github.com/aurora-silicon/apfs/tree/ceffd9e0f3ac4c07498fd773531749d392705839) to build the module on Linux 7.4 |
 
 ## Building a trial
@@ -56,7 +56,7 @@ To keep the patch series across normal rebuilds, copy `module.nix` and `patches/
 
 ## Host regression checks
 
-The test-only [host-fixtures.patch](tests/host-fixtures.patch) updates two mock structures for the new handover fields. It is separate so the system module uses the exact build inputs. In a clean checkout of the pinned Linux source with all five Linux patches applied, set `series` to the absolute path of this repository and run the following.
+The test-only [host-fixtures.patch](tests/host-fixtures.patch) updates two mock structures for the new handover fields. It is separate so the system module uses the exact build inputs. In a clean checkout of the pinned Linux source with the four Linux patches for `9a13b0f` applied, set `series` to the absolute path of this repository and run the following.
 
 ```sh
 git apply "$series/tests/host-fixtures.patch"

@@ -41,14 +41,18 @@ def check_inputs(gpu):
     inputs = [Path(p) for p in attrs["patches"]]
     patches = Path(__file__).resolve().parents[1] / "patches"
     expected = ("hdmi.patch", "j516c-two-displays.patch", "j516c-hdmi-wake.patch",
-                "hdmi-watchdog-8534.patch", "j516c-hdmi-bounce.patch")
+                "j516c-hdmi-bounce.patch")
+    legacy = "j516c-hdmi-legacy-hpd.patch"
+    display = {*expected, legacy, "hdmi-watchdog-8534.patch"}
+    if attrs["src"].endswith("-kernel-aurora-ec75a78e48849ad98960676830301ac0a168686d.tar.gz"):
+        expected += (legacy,)
     names = [p.name.partition("-")[2] for p in inputs]
-    require(tuple(n for n in names if n in expected) == expected,
+    require(tuple(n for n in names if n in display) == expected,
             "missing, duplicate or reordered display patch in kernel derivation")
     for name in expected:
         require(inputs[names.index(name)].read_bytes() == (patches / name).read_bytes(),
                 f"kernel used a different {name}")
-    print("PASS all five display patches match the checkout in order and content")
+    print(f"PASS all {len(expected)} display patches match the checkout in order and content")
 
 
 def check(system, stage, verify_inputs=False):

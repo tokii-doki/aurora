@@ -18,8 +18,10 @@
       { name = "j516c-hdmi-6277"; patch = ./patches/hdmi.patch; }
       { name = "j516c-two-displays"; patch = ./patches/j516c-two-displays.patch; }
       { name = "j516c-hdmi-wake"; patch = ./patches/j516c-hdmi-wake.patch; }
-      { name = "hdmi-watchdog-8534"; patch = ./patches/hdmi-watchdog-8534.patch; }
       { name = "j516c-hdmi-bounce"; patch = ./patches/j516c-hdmi-bounce.patch; }
+    ] ++ lib.optionals (pkgs.linux-asahi.kernel.src.name == "kernel-aurora-ec75a78e48849ad98960676830301ac0a168686d.tar.gz") [
+      # Newer Aurora kernels already recheck fixed HDMI HPD after power-off.
+      { name = "j516c-hdmi-legacy-hpd"; patch = ./patches/j516c-hdmi-legacy-hpd.patch; }
     ];
   });
   system.nixos.tags = [ "j516c-watchdog" ];
